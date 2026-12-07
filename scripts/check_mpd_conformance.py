@@ -28,8 +28,6 @@ Code de sortie : 0 si toutes les lignes sont acceptées, 1 sinon.
 """
 
 import argparse
-import csv
-import os
 import sys
 from collections import Counter
 from collections.abc import Callable
@@ -37,104 +35,20 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 import psycopg2
-from dotenv import load_dotenv
 from psycopg2 import errors
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+from raw_sources import (
+    DATA_DIR,
+    PROJECT_ROOT,
+    RAW_SOURCES,
+    RawSourceError,
+    connect,
+    load_raw,
+)
+
 DDL_DIR = PROJECT_ROOT / "sql" / "ddl"
-DATA_DIR = PROJECT_ROOT / "data"
 
 CENSUS_MISSING = "-666666666"
-
-# Fichier source (relatif au dossier de données) -> (table RAW, correspondance
-# colonne source -> colonne RAW)
-RAW_SOURCES = {
-    "raw/telco.csv": (
-        "raw.telco",
-        {
-            "customerID": "customer_id",
-            "gender": "gender",
-            "SeniorCitizen": "senior_citizen",
-            "Partner": "partner",
-            "Dependents": "dependents",
-            "tenure": "tenure",
-            "PhoneService": "phone_service",
-            "MultipleLines": "multiple_lines",
-            "InternetService": "internet_service",
-            "OnlineSecurity": "online_security",
-            "OnlineBackup": "online_backup",
-            "DeviceProtection": "device_protection",
-            "TechSupport": "tech_support",
-            "StreamingTV": "streaming_tv",
-            "StreamingMovies": "streaming_movies",
-            "Contract": "contract",
-            "PaperlessBilling": "paperless_billing",
-            "PaymentMethod": "payment_method",
-            "MonthlyCharges": "monthly_charges",
-            "TotalCharges": "total_charges",
-            "Churn": "churn",
-            "zipcode": "zipcode",
-        },
-    ),
-    "raw/telco_satisfaction.csv": (
-        "raw.telco_satisfaction",
-        {
-            "customerID": "customer_id",
-            "nb_appels_support": "nb_appels_support",
-            "duree_moy_appel_min": "duree_moy_appel_min",
-            "score_satisfaction": "score_satisfaction",
-            "nps_score": "nps_score",
-            "motif_contact_principal": "motif_contact_principal",
-            "derniere_interaction_jours": "derniere_interaction_jours",
-            "incident_facturation": "incident_facturation",
-        },
-    ),
-    "raw/telco_noisy_feedback_prep.csv": (
-        "raw.telco_noisy_feedback",
-        {
-            "": "source_index",
-            "Unnamed: 0": "source_index_2",
-            "customerID": "customer_id",
-            "gender": "gender",
-            "SeniorCitizen": "senior_citizen",
-            "Partner": "partner",
-            "Dependents": "dependents",
-            "tenure": "tenure",
-            "PhoneService": "phone_service",
-            "MultipleLines": "multiple_lines",
-            "InternetService": "internet_service",
-            "OnlineSecurity": "online_security",
-            "OnlineBackup": "online_backup",
-            "DeviceProtection": "device_protection",
-            "TechSupport": "tech_support",
-            "StreamingTV": "streaming_tv",
-            "StreamingMovies": "streaming_movies",
-            "Contract": "contract",
-            "PaperlessBilling": "paperless_billing",
-            "PaymentMethod": "payment_method",
-            "MonthlyCharges": "monthly_charges",
-            "TotalCharges": "total_charges",
-            "Churn": "churn",
-            "CustomerFeedback": "customer_feedback",
-            "feedback_length": "feedback_length",
-            "sentiment": "sentiment",
-            "HasFeedback": "has_feedback",
-        },
-    ),
-    # Cache produit par le notebook 3.0 en attendant le script d'ingestion Census (P4)
-    "processed/census_zcta_2022.csv": (
-        "raw.census_zcta",
-        {
-            "zipcode": "zipcode",
-            "revenu_median": "revenu_median",
-            "age_median": "age_median",
-            "population_totale": "population_totale",
-            "superficie_m2": "superficie_m2",
-            "densite_population": "densite_population",
-        },
-    ),
-}
-
 
 # --- Typage strict : toute valeur hors format attendu est rejetée, jamais corrigée ---
 
@@ -303,17 +217,6 @@ STAGING_RULES = {
 # --- Exécution ---
 
 
-def connect():
-    load_dotenv(PROJECT_ROOT / ".env")
-    return psycopg2.connect(
-        host=os.environ.get("POSTGRES_HOST", "localhost"),
-        port=os.environ.get("POSTGRES_PORT", "5432"),
-        dbname=os.environ.get("POSTGRES_DB", "churn"),
-        user=os.environ.get("POSTGRES_USER", "churn"),
-        password=os.environ.get("POSTGRES_PASSWORD", ""),
-    )
-
-
 def apply_ddl(cur) -> None:
     for ddl_file in sorted(DDL_DIR.glob("*.sql")):
         cur.execute(ddl_file.read_text(encoding="utf-8"))
@@ -322,23 +225,6 @@ def apply_ddl(cur) -> None:
 def reset_tables(cur) -> None:
     tables = list(CORE_MAPPINGS)[::-1] + [table for table, _ in RAW_SOURCES.values()]
     cur.execute(f"TRUNCATE {', '.join(tables)}")
-
-
-def load_raw(cur, data_dir: Path) -> None:
-    for relative_path, (table, columns) in RAW_SOURCES.items():
-        path = data_dir / relative_path
-        if not path.exists():
-            sys.exit(f"Fichier source introuvable : {path}")
-        with path.open(encoding="utf-8", newline="") as f:
-            header = next(csv.reader(f))
-            unknown = [name for name in header if name not in columns]
-            if unknown:
-                sys.exit(f"{path.name} : colonnes inattendues {unknown}")
-            f.seek(0)
-            target = ", ".join(columns[name] for name in header)
-            cur.copy_expert(
-                f"COPY {table} ({target}) FROM STDIN WITH (FORMAT csv, HEADER true)", f
-            )
 
 
 def violation_label(exc: psycopg2.Error) -> str:
@@ -416,7 +302,10 @@ def main() -> int:
     with connect() as conn, conn.cursor() as cur:
         apply_ddl(cur)
         reset_tables(cur)
-        load_raw(cur, args.data_dir)
+        try:
+            load_raw(cur, args.data_dir)
+        except RawSourceError as exc:
+            sys.exit(str(exc))
 
         total_rejects = 0
         print(
