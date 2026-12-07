@@ -1,4 +1,4 @@
-# 🧩 Artefact FilRouge — Contexte pour Claude
+# 🧩 Artefact FilRouge : contexte pour Claude
 
 ## Contexte du projet Churn Data Platform (rappel)
 
@@ -7,10 +7,11 @@ Projet fil rouge RNCP38919 (Data Engineer, niveau 7), mené en binôme par Maëv
 **Stack technique retenue :**
 
 - Langage : Python (Poetry pour la gestion des dépendances, environnement WSL Ubuntu-24.04)
-- Stockage : PostgreSQL, organisé en quatre couches RAW / STAGING / CORE / MART (voir conventions). JSONB pour la partie semi-structurée (réponse brute de l'API Census). Pas de base NoSQL dédiée : MongoDB a été écarté
-- Transformation : dbt
+- Stockage : PostgreSQL comme stockage principal, organisé en quatre couches RAW / STAGING / CORE / MART (voir conventions). JSONB pour la réponse brute de l'API Census. MongoDB pour les verbatims et leur analyse NLP uniquement (D44, validée en binôme, en attente du chef de projet), hors parcours de scoring
+- Collecte : fichiers CSV, API US Census (Requests), scraping avec BeautifulSoup des notes agrégées d'avis BroadbandNow (en attente du chef de projet)
+- Transformation : dbt (le DDL de `sql/ddl` crée les tables CORE, dbt y écrit en merge incrémental, D43)
 - Orchestration : Apache Airflow (conteneurisé via Docker, pas installé dans le venv Python)
-- Machine learning : Scikit-learn / XGBoost, suivi via MLflow
+- Machine learning : Scikit-learn / XGBoost, suivi via MLflow. Analyse des verbatims : TF-IDF et K-means (thèmes), BI et démo NLP uniquement (D44)
 - Exposition : FastAPI (API), Streamlit (dashboard)
 - Conteneurisation : Docker (pas Podman)
 - CI/CD : GitHub Actions
@@ -20,11 +21,15 @@ Projet fil rouge RNCP38919 (Data Engineer, niveau 7), mené en binôme par Maëv
 - **Seule source du modèle :** telco.csv (Kaggle, 7 043 clients, 26,5 % de churn). Baseline : régression logistique, ROC-AUC 0,845 en validation croisée stratifiée à 5 plis. Aucune section ne doit affirmer que les enrichissements améliorent le modèle.
 - **Fuite de cible :** les données de satisfaction et les verbatims ont été générés par IA en connaissant le churn (NPS ≤ 0 prédit le churn à 99,4 %, les prompts LLM contenaient la cible). Ils sont ingérés pour la BI et une démo NLP, mais interdits comme variables du modèle.
 - **Snapshot sans horodatage :** aucune affirmation temporelle (« X précède Y de N semaines ») n'est démontrable. Le découpage train/test est aléatoire et stratifié sur le churn.
-- **Trustpilot : hors MVP** (validé avec le chef de projet), cité uniquement en perspective.
+- **Trustpilot : écarté** (CGU, RGPD, avis non rattachables à un client). Le scraping porte sur les **notes agrégées et résumés d'avis par opérateur de BroadbandNow**, après vérification des CGU et du robots.txt (annexe du dossier). Jamais d'avis individuels ni de données personnelles. Choix en attente de validation du chef de projet.
 - **SDV :** génération de lots de nouveaux clients pour la démo de scoring (entraîné sur Telco sans la colonne churn). Satisfaction et feedback ne sont pas régénérés en v1.
-- **API Census :** ingestion en v1 proposée, en attente de validation ; jointure et usage dans le modèle en v1.1.
-- **Architecture validée :** scoring batch. Le modèle écrit ses scores dans la couche MART, l'API FastAPI les lit, Streamlit consomme l'API. Deux DAG : churn_scoring et churn_training.
+- **API Census (D42) :** ingestion et chargement en CORE dès la v1 (en place, PR #24) ; usage dans l'analyse et le modèle en v1.1.
+- **Chargement RAW → STAGING → CORE (D43) :** STAGING garde la dernière ligne par clé selon `_loaded_at` ; dbt écrit en merge dans les tables créées par le DDL, sans jamais les recréer. Livré en v0.2.0.
+- **MongoDB (D44) :** collection `feedback_nlp` alimentée depuis `core.feedback` par un DAG `churn_nlp` séparé (mots-clés TF-IDF, thèmes K-means), contrat appliqué par un validateur `$jsonSchema`. Validée en binôme, en attente du chef de projet.
+- **Architecture validée :** scoring batch. Le modèle écrit ses scores dans la couche MART, l'API FastAPI les lit, Streamlit consomme l'API. Deux DAG : churn_scoring et churn_training, plus churn_nlp pour l'analyse des verbatims (D44).
 - En cas de contradiction entre documents, **le registre des décisions du projet fait foi.**
+
+**Documents de référence (versions au 07/12/2026) :** cahier des charges v0.3, HLD v0.4, LLD v0.2, data contracts V0.6, MVP v0.2, data quality plan v0.1, liste des technos v2, annexe de vérification des sources de scraping. Dépôt : release v0.2.0 sur main.
 
 **Plan officiel du dossier** (24 sections, réparties en 6 étapes techniques + intro/roadmap/conclusion) :
 
@@ -48,6 +53,7 @@ Projet fil rouge RNCP38919 (Data Engineer, niveau 7), mené en binôme par Maëv
 - Diagrammes en SVG ou Mermaid pour les schémas d'architecture.
 - Code (Python, SQL, YAML) commenté, prêt à intégrer au dépôt.
 - **Messages de commit Git en anglais** (le reste (documentation, échanges) reste en français).
+- Workflow Git : branche par sujet, PR vers develop puis develop vers main, relecture par l'autre membre du binôme. Le contournement de la relecture reste exceptionnel, passe toujours par une PR (jamais de push direct sur main ni develop) et est expliqué en commentaire.
 - Couches de données : **RAW / STAGING / CORE / MART**, à utiliser telles quelles (ce sont les noms des schémas PostgreSQL, du code et des contrats de données). Le rattachement au pattern **Medallion** se fait une seule fois, par correspondance : RAW = Bronze, STAGING et CORE = Silver, MART = Gold. Ne jamais présenter Bronze / Silver / Gold comme les noms des couches du projet.
 - Le mapping aux blocs RNCP (BC01-BC04) est porté par la structure et les annotations du dossier, jamais mentionné explicitement dans le corps du texte des sections.
 - Pas de tirets cadratins (—) dans la rédaction : virgules, points, parenthèses à la place.
@@ -78,14 +84,14 @@ L'artefact doit être ouvert dans **Claude.ai** (pas juste consulté comme fichi
 
 - **Tableau de bord** : avancement global, couverture des blocs RNCP.
 - **Mon projet** : contexte projet (nom, domaine, binôme, stack, problématique).
-- **Rédaction dossier** : les 24 sections du plan officiel (voir CLAUDE.md racine du repo), avec pour chacune :
+- **Rédaction dossier** : les 24 sections du plan officiel (voir plus haut dans ce fichier), avec pour chacune :
   - un encart "Aide à la rédaction" (quoi couvrir, pièges à éviter, lien avec le livrable attendu),
   - un champ de texte principal,
   - une galerie d'images attachées.
 - **SWOT & PESTEL** : grille éditable case par case, avec un bouton pour générer automatiquement des schémas visuels (SVG rasterisé en PNG) et les insérer comme images dans la section 2.5.
 - **Dictionnaire de données** : tableau éditable (table, champ, type, description, exemple).
 - **Blocs de compétences** : vue de couverture BC01 à BC04 selon les sections rédigées.
-- **Export** : trois formats — .md (texte brut), .html (autonome, images incluses), .doc (Word-compatible, généré en HTML avec les balises Microsoft Office, images incluses).
+- **Export** : trois formats : .md (texte brut), .html (autonome, images incluses), .doc (Word-compatible, généré en HTML avec les balises Microsoft Office, images incluses).
 
 ## Pourquoi pas de vrai export .docx natif ?
 
