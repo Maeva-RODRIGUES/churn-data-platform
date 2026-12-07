@@ -38,9 +38,11 @@ Prérequis : Python 3.12 à 3.14, [Poetry](https://python-poetry.org/) 2.x, Dock
 ```bash
 poetry install --with dev         # dépendances
 poetry run pre-commit install     # contrôles automatiques avant chaque commit
-cp .env.example .env              # renseigner POSTGRES_PASSWORD (et CENSUS_API_KEY)
-docker compose up -d              # PostgreSQL 16, DDL appliqué au premier démarrage
+cp .env.example .env              # renseigner les *_PASSWORD (et CENSUS_API_KEY)
+docker compose up -d              # PostgreSQL 16 : bases churn, airflow, mlflow
 ```
+
+Au premier démarrage, `docker/postgres/initdb/` crée les bases `airflow` et `mlflow`, chacune propriété d'un rôle dédié, puis applique `sql/ddl/` sur `churn`. Ces scripts ne s'exécutent que sur un volume vide. Pour un volume créé avant, ou après un échec de l'initialisation (mot de passe manquant) : `docker compose down -v` puis `docker compose up -d`, ce qui efface la base de développement.
 
 ### Données
 
