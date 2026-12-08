@@ -25,6 +25,7 @@ Le détail du modèle physique et des contraintes est dans [`sql/README.md`](sql
 ```
 data/            sources (non versionnées) : raw/ et processed/
 dbt/             projet dbt : raw → staging → core (voir dbt/README.md)
+docker/          initialisation PostgreSQL (postgres/initdb) et image MLflow (mlflow/)
 notebooks/       exploration et enrichissement (1.0, 2.0, 3.0)
 scripts/         ingest_raw.py : chargement des sources dans RAW (lots successifs)
                  check_mpd_conformance.py : contrôle des données contre le MPD
@@ -45,6 +46,21 @@ docker compose up -d              # PostgreSQL 16 : bases churn, airflow, mlflow
 ```
 
 Au premier démarrage, `docker/postgres/initdb/` crée les bases `airflow` et `mlflow`, chacune propriété d'un rôle dédié, puis applique `sql/ddl/` sur `churn`. Ces scripts ne s'exécutent que sur un volume vide. Pour un volume créé avant, ou après un échec de l'initialisation (mot de passe manquant) : `docker compose down -v` puis `docker compose up -d`, ce qui efface la base de développement.
+
+### Serveur MLflow
+
+```bash
+docker compose --profile orchestration up -d   # PostgreSQL + serveur MLflow 3.18.0
+```
+
+Le service `mlflow` démarre seulement avec le profil `orchestration`. Il attend que PostgreSQL soit prêt, puis écrit ses métadonnées dans la base `mlflow` et ses artefacts dans le volume `mlartifacts`. Les artefacts passent par le serveur en HTTP, donc le client n'a besoin que de l'URL. `MLFLOW_DB_PASSWORD` doit être alphanumérique, car il entre sans encodage dans l'URI de connexion.
+
+`MLFLOW_TRACKING_URI` dépend de l'endroit d'où part l'appel :
+
+- depuis l'hôte : `http://localhost:5000` (port `MLFLOW_PORT`) ;
+- depuis un conteneur du réseau Compose : `http://mlflow:5000`.
+
+Le service a un healthcheck sur `/health` : un service qui en dépend peut attendre `condition: service_healthy`.
 
 ### Données
 
