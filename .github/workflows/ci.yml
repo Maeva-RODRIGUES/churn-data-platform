@@ -1,5 +1,5 @@
 # CI — runs on every PR targeting develop/main and on pushes to those branches.
-# Job names (lint, notebooks, dependencies, ddl, tests) are the status checks required
+# Job names (lint, notebooks, dependencies, ddl, tests, compose) are the status checks required
 # by the branch protection rules: renaming a job means updating the rules.
 name: CI
 
