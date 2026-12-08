@@ -2,6 +2,7 @@
 # Au premier démarrage (volume vide), docker/postgres/initdb crée les bases airflow et
 # mlflow avec leurs rôles, puis applique sql/ddl sur churn.
 # Démarrage : docker compose up -d   (variables lues dans .env, voir .env.example)
+# Avec le serveur MLflow : docker compose --profile orchestration up -d
 # Réinitialisation complète : docker compose down -v
 services:
   postgres:
@@ -32,5 +33,44 @@ services:
       # Premier démarrage lent (WSL, image à télécharger) : échecs non comptés pendant 30 s.
       start_period: 30s
 
+  # Serveur de suivi MLflow, lancé seulement avec le profil « orchestration ».
+  # Métadonnées dans la base mlflow, artefacts dans le volume mlartifacts servis par
+  # HTTP (--serve-artifacts) : le client n'a pas besoin d'accéder au disque du conteneur.
+  mlflow:
+    build: ./docker/mlflow
+    image: churn-mlflow:3.18.0
+    container_name: churn-mlflow
+    profiles: ["orchestration"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      # Lu par « mlflow server » à la place de --backend-store-uri. Le mot de passe entre
+      # tel quel dans l'URI, sans encodage : il doit être alphanumérique (voir .env.example).
+      MLFLOW_BACKEND_STORE_URI: postgresql+psycopg2://${MLFLOW_DB_USER:-mlflow}:${MLFLOW_DB_PASSWORD:?MLFLOW_DB_PASSWORD doit être défini dans .env}@postgres:5432/${MLFLOW_DB_USER:-mlflow}
+    command:
+      - mlflow
+      - server
+      - --host=0.0.0.0
+      - --port=5000
+      - --workers=1
+      - --serve-artifacts
+      - --artifacts-destination=/mlartifacts
+      # L'en-tête Host est comparé tel quel, port compris, d'où les formes « :* ».
+      # localhost : appels depuis l'hôte. mlflow : appels depuis le réseau Compose.
+      - --allowed-hosts=localhost,localhost:*,mlflow,mlflow:*
+    ports:
+      - "${MLFLOW_PORT:-5000}:5000"
+    volumes:
+      - mlartifacts:/mlartifacts
+    healthcheck:
+      # En Python, curl n'étant pas garanti dans l'image. /health échappe au contrôle du Host.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
 volumes:
   pgdata:
+  mlartifacts:
