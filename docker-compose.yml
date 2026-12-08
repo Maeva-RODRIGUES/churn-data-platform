@@ -100,6 +100,10 @@ services:
       # Lu par « mlflow server » à la place de --backend-store-uri. Le mot de passe entre
       # tel quel dans l'URI, sans encodage : il doit être alphanumérique (voir .env.example).
       MLFLOW_BACKEND_STORE_URI: postgresql+psycopg2://${MLFLOW_DB_USER:-mlflow}:${MLFLOW_DB_PASSWORD:?MLFLOW_DB_PASSWORD doit être défini dans .env}@postgres:5432/${MLFLOW_DB_USER:-mlflow}
+      # Par défaut, MLflow 3.18 lance environ 8 processus de tâches de fond (huey,
+      # _job_runner) pour ses fonctions GenAI (évaluations, traces), inutilisées ici.
+      # Désactivés : 1,8 Gio -> 371 Mio au repos, suivi des runs inchangé.
+      MLFLOW_SERVER_ENABLE_JOB_EXECUTION: "false"
     command:
       - mlflow
       - server
