@@ -2,8 +2,60 @@
 # Au premier démarrage (volume vide), docker/postgres/initdb crée les bases airflow et
 # mlflow avec leurs rôles, puis applique sql/ddl sur churn.
 # Démarrage : docker compose up -d   (variables lues dans .env, voir .env.example)
-# Avec le serveur MLflow : docker compose --profile orchestration up -d
+# Avec MLflow et Airflow : docker compose --profile orchestration up -d
 # Réinitialisation complète : docker compose down -v
+
+# Configuration commune aux services Airflow (fusionnée par « <<: »).
+x-airflow-common: &airflow-common
+  build: ./docker/airflow
+  image: churn-airflow:3.4.0
+  profiles: ["orchestration"]
+  # Sous Linux, AIRFLOW_UID=$(id -u) : les fichiers écrits restent à l'utilisateur.
+  user: "${AIRFLOW_UID:-50000}:0"
+  environment: &airflow-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__AUTH_MANAGER: airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager
+    # Même règle que MLflow : mot de passe alphanumérique, il entre tel quel dans l'URI.
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${AIRFLOW_DB_USER:-airflow}:${AIRFLOW_DB_PASSWORD:?AIRFLOW_DB_PASSWORD doit être défini dans .env}@postgres:5432/${AIRFLOW_DB_USER:-airflow}
+    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY:?AIRFLOW_FERNET_KEY doit être défini dans .env}
+    # Secret partagé : l'API et le scheduler doivent signer et vérifier les mêmes jetons.
+    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET:?AIRFLOW_JWT_SECRET doit être défini dans .env}
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+    # Mémoire : un processus API (4 par défaut), 2 tâches à la fois, 1 processus de parsing.
+    AIRFLOW__API__WORKERS: "1"
+    AIRFLOW__CORE__PARALLELISM: "2"
+    AIRFLOW__DAG_PROCESSOR__PARSING_PROCESSES: "1"
+    # dbt et scripts/ : hôte et port du réseau Compose, en dur. Le POSTGRES_PORT de .env
+    # ne fixe que le port publié sur l'hôte ; postgres écoute toujours sur 5432 ici.
+    POSTGRES_HOST: postgres
+    POSTGRES_PORT: "5432"
+    POSTGRES_DB: ${POSTGRES_DB:-churn}
+    POSTGRES_USER: ${POSTGRES_USER:-churn}
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD doit être défini dans .env}
+    MLFLOW_TRACKING_URI: http://mlflow:5000
+    # dbt/ est monté en lecture seule : target/ et logs/ vont dans /tmp.
+    DBT_PROJECT_DIR: /opt/airflow/dbt
+    DBT_PROFILES_DIR: /opt/airflow/dbt
+    DBT_TARGET_PATH: /tmp/dbt/target
+    DBT_LOG_PATH: /tmp/dbt/logs
+    DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
+  volumes:
+    - ./dags:/opt/airflow/dags:ro
+    - ./dbt:/opt/airflow/dbt:ro
+    - ./scripts:/opt/airflow/scripts:ro
+    - ./sql:/opt/airflow/sql:ro
+    - ./data:/opt/airflow/data:ro
+    - airflow-logs:/opt/airflow/logs
+  depends_on:
+    postgres:
+      condition: service_healthy
+    mlflow:
+      condition: service_healthy
+    airflow-init:
+      condition: service_completed_successfully
+
 services:
   postgres:
     image: postgres:16
@@ -48,6 +100,10 @@ services:
       # Lu par « mlflow server » à la place de --backend-store-uri. Le mot de passe entre
       # tel quel dans l'URI, sans encodage : il doit être alphanumérique (voir .env.example).
       MLFLOW_BACKEND_STORE_URI: postgresql+psycopg2://${MLFLOW_DB_USER:-mlflow}:${MLFLOW_DB_PASSWORD:?MLFLOW_DB_PASSWORD doit être défini dans .env}@postgres:5432/${MLFLOW_DB_USER:-mlflow}
+      # Par défaut, MLflow 3.18 lance environ 8 processus de tâches de fond (huey,
+      # _job_runner) pour ses fonctions GenAI (évaluations, traces), inutilisées ici.
+      # Désactivés : 1,8 Gio -> 371 Mio au repos, suivi des runs inchangé.
+      MLFLOW_SERVER_ENABLE_JOB_EXECUTION: "false"
     command:
       - mlflow
       - server
@@ -71,6 +127,62 @@ services:
       retries: 10
       start_period: 30s
 
+  # Airflow 3, profil « orchestration » : LocalExecutor, sans Redis, worker Celery,
+  # Flower ni triggerer. airflow-init migre la base airflow et crée l'admin, puis
+  # s'arrête ; les trois autres services attendent sa réussite.
+  airflow-init:
+    <<: *airflow-common
+    container_name: churn-airflow-init
+    # L'entrypoint de l'image lit les _AIRFLOW_* puis exécute « airflow version ».
+    command: version
+    environment:
+      <<: *airflow-env
+      _AIRFLOW_DB_MIGRATE: "true"
+      _AIRFLOW_WWW_USER_CREATE: "true"
+      _AIRFLOW_WWW_USER_USERNAME: ${AIRFLOW_ADMIN_USER:-admin}
+      _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:?AIRFLOW_ADMIN_PASSWORD doit être défini dans .env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mlflow:
+        condition: service_healthy
+
+  airflow-apiserver:
+    <<: *airflow-common
+    container_name: churn-airflow-apiserver
+    command: api-server
+    ports:
+      - "${AIRFLOW_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/monitor/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+  airflow-scheduler:
+    <<: *airflow-common
+    container_name: churn-airflow-scheduler
+    command: scheduler
+    healthcheck:
+      test: ["CMD-SHELL", 'airflow jobs check --job-type SchedulerJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+  airflow-dag-processor:
+    <<: *airflow-common
+    container_name: churn-airflow-dag-processor
+    command: dag-processor
+    healthcheck:
+      test: ["CMD-SHELL", 'airflow jobs check --job-type DagProcessorJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
 volumes:
   pgdata:
   mlartifacts:
+  airflow-logs:

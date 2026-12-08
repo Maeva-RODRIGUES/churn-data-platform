@@ -25,7 +25,8 @@ Le détail du modèle physique et des contraintes est dans [`sql/README.md`](sql
 ```
 data/            sources (non versionnées) : raw/ et processed/
 dbt/             projet dbt : raw → staging → core (voir dbt/README.md)
-docker/          initialisation PostgreSQL (postgres/initdb) et image MLflow (mlflow/)
+dags/            DAG Airflow (stack_smoke_test : contrôle de la pile Docker)
+docker/          initialisation PostgreSQL (postgres/initdb), images MLflow (mlflow/) et Airflow (airflow/)
 notebooks/       exploration et enrichissement (1.0, 2.0, 3.0)
 scripts/         ingest_raw.py : chargement des sources dans RAW (lots successifs)
                  check_mpd_conformance.py : contrôle des données contre le MPD
@@ -61,6 +62,24 @@ Le service `mlflow` démarre seulement avec le profil `orchestration`. Il attend
 - depuis un conteneur du réseau Compose : `http://mlflow:5000`.
 
 Le service a un healthcheck sur `/health` : un service qui en dépend peut attendre `condition: service_healthy`.
+
+### Airflow 3
+
+Le même profil `orchestration` lance Airflow 3.4.0 avec LocalExecutor. Il ne lance ni Redis, ni worker Celery, ni Flower, ni triggerer.
+
+| Service | Rôle |
+|---|---|
+| `airflow-init` | migre la base `airflow`, crée l'admin (`AIRFLOW_ADMIN_USER`, `AIRFLOW_ADMIN_PASSWORD`), puis s'arrête |
+| `airflow-apiserver` | interface web et API sur `http://localhost:8080` (port `AIRFLOW_PORT`) |
+| `airflow-scheduler` | planifie et exécute les tâches |
+| `airflow-dag-processor` | lit les DAG de `dags/` |
+
+Avant le premier démarrage, `.env` doit définir `AIRFLOW_ADMIN_PASSWORD`, `AIRFLOW_FERNET_KEY` et `AIRFLOW_JWT_SECRET`. Les commandes pour générer les deux clés sont dans `.env.example`. `AIRFLOW_DB_PASSWORD` doit être alphanumérique, comme `MLFLOW_DB_PASSWORD`. Compose lit ces variables même sans le profil : sans elles, `docker compose up -d` échoue aussi.
+
+- `dags/`, `dbt/`, `scripts/`, `sql/` et `data/` sont montés en lecture seule. Les journaux vont dans le volume `airflow-logs`.
+- dbt tourne dans son propre environnement Python, `/opt/dbt-venv`, car dbt-core 1.11 et Airflow 3.4.0 demandent des versions incompatibles de `pathspec`. Une tâche l'appelle avec `/opt/dbt-venv/bin/dbt`. Ses fichiers `target/` et `logs/` vont dans `/tmp/dbt`.
+- Dans les conteneurs Airflow, `POSTGRES_HOST=postgres` et `POSTGRES_PORT=5432` sont fixés par `docker-compose.yml`. Le `POSTGRES_PORT` de `.env` ne change que le port publié sur l'hôte. `MLFLOW_TRACKING_URI` y vaut `http://mlflow:5000`.
+- Le DAG `stack_smoke_test`, à lancer à la main, vérifie que dbt joint PostgreSQL (`dbt debug`) et que MLflow répond.
 
 ### Données
 

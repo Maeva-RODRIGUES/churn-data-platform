@@ -1,5 +1,5 @@
 # CI — runs on every PR targeting develop/main and on pushes to those branches.
-# Job names (lint, notebooks, dependencies, ddl, tests) are the status checks required
+# Job names (lint, notebooks, dependencies, ddl, tests, compose) are the status checks required
 # by the branch protection rules: renaming a job means updating the rules.
 name: CI
 
@@ -176,6 +176,9 @@ jobs:
       POSTGRES_PASSWORD: ci
       AIRFLOW_DB_PASSWORD: ci
       MLFLOW_DB_PASSWORD: ci
+      AIRFLOW_ADMIN_PASSWORD: ci
+      AIRFLOW_FERNET_KEY: ci
+      AIRFLOW_JWT_SECRET: ci
     steps:
       - uses: actions/checkout@v4
       - name: Default services
