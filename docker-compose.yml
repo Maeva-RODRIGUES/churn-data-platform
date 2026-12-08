@@ -1,4 +1,6 @@
-# Base PostgreSQL de développement — le DDL de sql/ddl est appliqué au premier démarrage.
+# Instance PostgreSQL de développement, trois bases : churn, airflow, mlflow.
+# Au premier démarrage (volume vide), docker/postgres/initdb crée les bases airflow et
+# mlflow avec leurs rôles, puis applique sql/ddl sur churn.
 # Démarrage : docker compose up -d   (variables lues dans .env, voir .env.example)
 # Réinitialisation complète : docker compose down -v
 services:
@@ -9,16 +11,26 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-churn}
       POSTGRES_USER: ${POSTGRES_USER:-churn}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD doit être défini dans .env}
+      # Vérifiés par docker/postgres/initdb/01_create_databases.sh (arrêt si vides).
+      AIRFLOW_DB_USER: ${AIRFLOW_DB_USER:-airflow}
+      AIRFLOW_DB_PASSWORD: ${AIRFLOW_DB_PASSWORD:-}
+      MLFLOW_DB_USER: ${MLFLOW_DB_USER:-mlflow}
+      MLFLOW_DB_PASSWORD: ${MLFLOW_DB_PASSWORD:-}
     ports:
       - "${POSTGRES_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./sql/ddl:/docker-entrypoint-initdb.d:ro
+      - ./docker/postgres/initdb:/docker-entrypoint-initdb.d:ro
+      - ./sql/ddl:/sql/ddl:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      # TCP sur 127.0.0.1 : pendant l'init, seul le serveur temporaire sur socket local
+      # tourne, le service reste donc « starting » jusqu'à la fin des scripts.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       timeout: 5s
       retries: 10
+      # Premier démarrage lent (WSL, image à télécharger) : échecs non comptés pendant 30 s.
+      start_period: 30s
 
 volumes:
   pgdata:
