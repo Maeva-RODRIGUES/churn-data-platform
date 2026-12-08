@@ -165,3 +165,22 @@ jobs:
                      from information_schema.tables
                      where table_schema in ('raw', 'staging', 'core', 'mart')
                      order by 1"
+
+  compose:
+    name: compose
+    runs-on: ubuntu-latest
+    # Placeholder values: config only interpolates them, nothing is started. Compose
+    # interpolates services outside the active profile too, so every required
+    # variable must be set even for the default run.
+    env:
+      POSTGRES_PASSWORD: ci
+      AIRFLOW_DB_PASSWORD: ci
+      MLFLOW_DB_PASSWORD: ci
+    steps:
+      - uses: actions/checkout@v4
+      - name: Default services
+        run: docker compose config --quiet && docker compose config --services
+      - name: All services (orchestration profile)
+        run: |
+          docker compose --profile orchestration config --quiet
+          docker compose --profile orchestration config --services
