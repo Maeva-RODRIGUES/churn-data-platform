@@ -27,7 +27,9 @@ data/            sources (non versionnées) : raw/ et processed/
 dbt/             projet dbt : raw → staging → core (voir dbt/README.md)
 docker/          initialisation PostgreSQL (postgres/initdb) et image MLflow (mlflow/)
 notebooks/       exploration et enrichissement (1.0, 2.0, 3.0)
-scripts/         check_mpd_conformance.py : contrôle des données contre le MPD
+scripts/         ingest_raw.py : chargement des sources dans RAW (lots successifs)
+                 check_mpd_conformance.py : contrôle des données contre le MPD
+                 raw_sources.py : sources RAW et COPY, communs aux deux scripts
 sql/ddl/         DDL PostgreSQL : schémas, couche raw, couche core
 tests/           tests unitaires et jeu de données synthétique (fixtures/)
 ```
@@ -73,6 +75,19 @@ ils ne sont pas versionnés non plus.
 
 - `data/raw/` : fichiers extraits de `data-enrichi.zip`
 - `data/processed/census_zcta_2022.csv` : produit par le notebook 3.0 (clé API Census requise)
+
+### Charger les données dans RAW
+
+```bash
+poetry run python scripts/ingest_raw.py                                # data/
+poetry run python scripts/ingest_raw.py --data-dir tests/fixtures/data # jeu synthétique
+```
+
+Chaque exécution ajoute un lot aux tables `raw.*`, horodaté par `_loaded_at`, sans jamais les vider. STAGING retient la dernière version par clé. Le chargement est en une transaction : si un fichier manque ou si un en-tête diffère du contrat (colonne inattendue ou manquante), rien n'est chargé et le code de sortie vaut 1. Le journal indique le nombre de lignes chargées par table.
+
+Le script alimente 4 des 5 tables RAW. `raw.census_zcta` vient du cache `data/processed/census_zcta_2022.csv` produit par le notebook 3.0. `raw.census_api_responses`, qui garde les réponses brutes de l'API Census en JSONB, n'a pas encore d'alimentation : elle attend le script d'ingestion Census (appels API avec `CENSUS_API_KEY`), prévu en P4. Aucun modèle dbt ne la lit pour l'instant.
+
+`scripts/check_mpd_conformance.py` vide `raw.*` et `core.*` : ne pas le lancer sur une base alimentée par `ingest_raw.py`, il effacerait l'historique des lots.
 
 ### Contrôler les données
 
